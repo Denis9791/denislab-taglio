@@ -1,0 +1,91 @@
+# Motore di taglio di Denis Lab (versione leggera: i file del motore li scarica dal sito a ogni giro).
+# Ogni 10 minuti circa guarda se nel gestionale c'è un G-code da fare.
+# Se non c'è niente finisce in pochi secondi. Se c'è, scarica OrcaSlicer, lo fa partire
+# e rimette il G-code nel gestionale.
+name: Taglio G-code
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+# Un solo giro alla volta: se ne parte un altro aspetta il suo turno.
+concurrency:
+  group: taglio
+  cancel-in-progress: false
+
+permissions:
+  contents: write # serve solo per il «tieni vivo» qui sotto
+
+env:
+  ORCA_VERSIONE: v2.5.3
+
+jobs:
+  taglio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Prendi i file
+        uses: actions/checkout@v4
+
+      - name: Scarica il motore dal sito
+        run: |
+          curl -fsSL --retry 3 -o motore.zip https://www.denislab.ch/motore/denislab-taglio.zip
+          unzip -q -o motore.zip
+          rm motore.zip
+          ls
+
+      - name: Tieni vivo il motore
+        # GitHub spegne i giri automatici dopo 60 giorni senza novità nel progetto.
+        run: |
+          ultimo=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - ultimo )) -gt $(( 45 * 86400 )) ]; then
+            git config user.name "motore-taglio"
+            git config user.email "motore-taglio@users.noreply.github.com"
+            git commit --allow-empty -m "Tiene attivo il motore"
+            git push || true
+          fi
+
+      - name: Guarda se c'è lavoro
+        id: conta
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python3 taglia.py conta
+
+      - name: Installa i pezzi che servono a OrcaSlicer
+        if: steps.conta.outputs.lavori != '0'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libglu1-mesa libegl1 libgtk-3-0t64 \
+            libwebkit2gtk-4.1-0 libsecret-1-0 libdbus-1-3 libfuse2t64 libxkbcommon0 libnotify4
+
+      - name: Scarica OrcaSlicer
+        if: steps.conta.outputs.lavori != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$ORCA_VERSIONE" --repo SoftFever/OrcaSlicer --json assets --jq '.assets[].name' | tee elenco.txt
+          nome=$(grep -i 'AppImage' elenco.txt | grep -i 'linux' | grep -vi 'aarch64\|arm' | grep -i 'ubuntu2404' | head -n1 || true)
+          if [ -z "$nome" ]; then nome=$(grep -i 'AppImage' elenco.txt | grep -i 'linux' | grep -vi 'aarch64\|arm' | head -n1 || true); fi
+          if [ -z "$nome" ]; then echo "Non trovo la versione Linux di OrcaSlicer $ORCA_VERSIONE"; exit 1; fi
+          echo "Uso: $nome"
+          gh release download "$ORCA_VERSIONE" --repo SoftFever/OrcaSlicer --pattern "$nome" --output orca.AppImage
+          chmod +x orca.AppImage
+          ./orca.AppImage --appimage-extract > /dev/null
+          rm orca.AppImage
+          ls squashfs-root | head
+
+      - name: Fai i G-code
+        if: steps.conta.outputs.lavori != '0'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          ORCA: ${{ github.workspace }}/squashfs-root/AppRun
+        run: python3 taglia.py coda
+
+      - name: Se OrcaSlicer non parte, dimmi cosa manca
+        if: failure() && steps.conta.outputs.lavori != '0'
+        run: |
+          echo "--- librerie mancanti ---"
+          ldd squashfs-root/bin/orca-slicer 2>/dev/null | grep "not found" || echo "nessuna"
