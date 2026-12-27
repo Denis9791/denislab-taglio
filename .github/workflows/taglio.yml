@@ -102,7 +102,13 @@ jobs:
       - name: Controllo veloce
         if: steps.conta.outputs.lavori != '0'
         run: |
-          if LD_LIBRARY_PATH="$PWD/orca-libs" ldd squashfs-root/bin/orca-slicer | grep "not found" || ! command -v xvfb-run >/dev/null; then
+          # manca davvero solo ciò che non è né nel sistema né dentro OrcaSlicer
+          manca=""
+          for l in $(LD_LIBRARY_PATH="$PWD/orca-libs" ldd squashfs-root/bin/orca-slicer | awk '/not found/{print $1}'); do
+            [ -n "$(find squashfs-root -name "$l*" -print -quit)" ] || manca="$manca $l"
+          done
+          if [ -n "$manca" ] || ! command -v xvfb-run >/dev/null; then
+            echo "Manca:$manca"
             sudo apt-get update -qq
             sudo apt-get install -y -qq xvfb libgl1 libglu1-mesa libegl1 libgtk-3-0t64 \
               libwebkit2gtk-4.1-0 libsecret-1-0 libdbus-1-3 libfuse2t64 libxkbcommon0 libnotify4
