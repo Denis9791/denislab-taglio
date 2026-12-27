@@ -53,15 +53,26 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python3 taglia.py conta
 
-      - name: Installa i pezzi che servono a OrcaSlicer
+      # OrcaSlicer e le sue librerie restano da parte: si installano solo la prima volta.
+      - name: OrcaSlicer già pronto?
+        id: pronto
         if: steps.conta.outputs.lavori != '0'
+        uses: actions/cache@v4
+        with:
+          path: |
+            squashfs-root
+            orca-libs
+          key: orca-${{ env.ORCA_VERSIONE }}-ubuntu2404-v1
+
+      - name: Installa i pezzi che servono a OrcaSlicer
+        if: steps.conta.outputs.lavori != '0' && steps.pronto.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb libgl1 libglu1-mesa libegl1 libgtk-3-0t64 \
             libwebkit2gtk-4.1-0 libsecret-1-0 libdbus-1-3 libfuse2t64 libxkbcommon0 libnotify4
 
       - name: Scarica OrcaSlicer
-        if: steps.conta.outputs.lavori != '0'
+        if: steps.conta.outputs.lavori != '0' && steps.pronto.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -76,12 +87,34 @@ jobs:
           rm orca.AppImage
           ls squashfs-root | head
 
+      - name: Metti da parte le librerie
+        if: steps.conta.outputs.lavori != '0' && steps.pronto.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p orca-libs
+          ldd squashfs-root/bin/orca-slicer | awk '$3 ~ /^\//{print $1, $3}' | while read -r nome file; do
+            case "$nome" in
+              libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|ld-linux*) ;;
+              *) cp -L "$file" "orca-libs/$nome" ;;
+            esac
+          done
+          du -sh orca-libs squashfs-root
+
+      - name: Controllo veloce
+        if: steps.conta.outputs.lavori != '0'
+        run: |
+          if LD_LIBRARY_PATH="$PWD/orca-libs" ldd squashfs-root/bin/orca-slicer | grep "not found" || ! command -v xvfb-run >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq xvfb libgl1 libglu1-mesa libegl1 libgtk-3-0t64 \
+              libwebkit2gtk-4.1-0 libsecret-1-0 libdbus-1-3 libfuse2t64 libxkbcommon0 libnotify4
+          fi
+
       - name: Fai i G-code
         if: steps.conta.outputs.lavori != '0'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           ORCA: ${{ github.workspace }}/squashfs-root/AppRun
+          LD_LIBRARY_PATH: ${{ github.workspace }}/orca-libs
         run: python3 taglia.py coda
 
       - name: Se OrcaSlicer non parte, dimmi cosa manca
