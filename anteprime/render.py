@@ -427,6 +427,32 @@ def lavora(job):
             api("/storage/v1/object/order-gallery/" + r["path"], method="DELETE")
 
 
+def richiesta(job):
+    """Foto preparate già alla richiesta: quando diventa un ordine sono subito pronte."""
+    mid = job["msg_id"]
+    items = api("/rest/v1/rpc/dl_render_data_msg", {"p_msg": mid})
+    if not items:
+        raise RuntimeError("nessun disegno")
+    fatte = []
+    for nota, visibile, jpg in immagini(items):
+        path = f"richieste/{mid}/{uuid.uuid4()}.jpg"
+        api("/storage/v1/object/order-gallery/" + path, jpg, "POST", {"Content-Type": "image/jpeg"}, raw=True)
+        fatte.append({"path": path, "width": W, "height": H, "visible": visibile, "note": nota})
+    return fatte
+
+
+def richieste():
+    coda = api("/rest/v1/dl_request_renders?status=eq.pending&tries=lt.3&select=msg_id,tries&order=updated_at&limit=5")
+    for j in coda:
+        filtro = f"/rest/v1/dl_request_renders?msg_id=eq.{j['msg_id']}"
+        try:
+            api(filtro, {"status": "done", "photos": richiesta(j), "error": None}, "PATCH")
+        except Exception as e:
+            api(filtro, {"tries": j["tries"] + 1, "error": type(e).__name__ + ": " + str(e)[:300], "dispatched_at": None}, "PATCH")
+            print("richiesta non riuscita:", type(e).__name__)
+    print("richieste", len(coda))
+
+
 def main():
     coda = api("/rest/v1/dl_render_jobs?status=eq.pending&tries=lt.3&select=order_id,sig,tries&order=updated_at&limit=10")
     if sys.argv[1:] == ["conta"]:
@@ -444,6 +470,7 @@ def main():
             api(filtro, {"tries": j["tries"] + 1, "error": testo, "dispatched_at": None}, "PATCH")
             print("lavoro non riuscito:", type(e).__name__)
     print("fatti", len(coda) - errori, "errori", errori)
+    richieste()
 
 
 if __name__ == "__main__":
